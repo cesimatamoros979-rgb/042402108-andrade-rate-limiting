@@ -1,0 +1,166 @@
+
+"""
+Implementación desde cero de algoritmos de limitación de tasa (Rate Limiting)
+para APIs REST, microservicios y API Gateways.
+
+Estudiante: Cesia Michelle Andrade Matamoros (042402108)
+Asignatura: Análisis de Algoritmos
+"""
+
+from collections import deque
+from typing import Deque, Dict, Tuple
+
+
+class TokenBucket:
+    """
+    Algoritmo Token Bucket con recarga perezosa (lazy refill).
+
+    Cada cliente posee una cubeta con capacidad máxima `capacity` que se recarga
+    a una tasa constante `refill_rate` (tokens por segundo). Permite ráfagas de
+    hasta `capacity` solicitudes simultáneas.
+    """
+
+    def __init__(self, capacity: float, refill_rate: float) -> None:
+        if capacity <= 0:
+            raise ValueError("La capacidad debe ser mayor que 0.")
+        if refill_rate <= 0:
+            raise ValueError("La tasa de recarga debe ser mayor que 0.")
+
+        self.capacity = float(capacity)
+        self.refill_rate = float(refill_rate)
+        # Estado por cliente: client_id -> (tokens_disponibles, ultimo_timestamp)
+        self._buckets: Dict[str, Tuple[float, float]] = {}
+
+    def allow_request(self, client_id: str, timestamp: float) -> bool:
+        """
+        Evalúa si una solicitud del cliente en `timestamp` (segundos) es permitida.
+        Complejidad temporal: O(1) en mejor, promedio y peor caso (acceso hash).
+        Complejidad espacial: O(1) por cliente, O(M) para M clientes activos.
+        """
+        if timestamp < 0:
+            raise ValueError("El timestamp no puede ser negativo.")
+
+        if client_id not in self._buckets:
+            tokens = self.capacity
+            last_ts = timestamp
+        else:
+            tokens, last_ts = self._buckets[client_id]
+            elapsed = max(0.0, timestamp - last_ts)
+            tokens = min(self.capacity, tokens + elapsed * self.refill_rate)
+            last_ts = timestamp
+
+        if tokens >= 1.0:
+            self._buckets[client_id] = (tokens - 1.0, last_ts)
+            return True
+
+        self._buckets[client_id] = (tokens, last_ts)
+        return False
+
+
+class SlidingWindowLog:
+    """
+    Algoritmo Sliding Window Log (ventana deslizante exacta mediante cola).
+
+    Almacena las marcas de tiempo de todas las solicitudes aceptadas dentro de
+    la ventana móvil (t - window_size, t]. Garantiza exactitud absoluta a costa
+    de mayor uso de memoria proporcional al límite L por cliente.
+    """
+
+    def __init__(self, limit: int, window_size: float) -> None:
+        if limit <= 0:
+            raise ValueError("El límite de solicitudes debe ser mayor que 0.")
+        if window_size <= 0:
+            raise ValueError("El tamaño de ventana debe ser mayor que 0.")
+
+        self.limit = int(limit)
+        self.window_size = float(window_size)
+        # Estado por cliente: client_id -> deque de timestamps aceptados
+        self._logs: Dict[str, Deque[float]] = {}
+
+    def allow_request(self, client_id: str, timestamp: float) -> bool:
+        """
+        Evalúa si una solicitud en `timestamp` (segundos) es permitida.
+        Complejidad temporal:
+            - Mejor caso puntual: Omega(1)
+            - Peor caso puntual: O(L) si expiran L registros simultáneamente
+            - Amortizado por solicitud: Theta(1) (cada entrada entra y sale 1 vez)
+        Complejidad espacial: O(L) por cliente, O(M * L) para M clientes.
+        """
+        if timestamp < 0:
+            raise ValueError("El timestamp no puede ser negativo.")
+
+        log = self._logs.get(client_id)
+        if log is None:
+            log = deque()
+            self._logs[client_id] = log
+
+        cutoff = timestamp - self.window_size
+        # Eliminar timestamps fuera de la ventana móvil (<= cutoff)
+        while log and log[0] <= cutoff:
+            log.popleft()
+
+        if len(log) < self.limit:
+            log.append(timestamp)
+            return True
+
+        return False
+
+
+class SlidingWindowCounter:
+    """
+    Propuesta de mejora: Sliding Window Counter (contador híbrido de ventana deslizante).
+
+    Reemplaza el registro completo de timestamps por únicamente dos contadores
+    (ventana anterior y ventana actual) y calcula una suma ponderada según el
+    solapamiento de la ventana móvil. Logra tiempo O(1) estricto y espacio O(1)
+    por cliente, eliminando el pico de memoria O(M * L) de SlidingWindowLog y
+    mitigando las ráfagas dobles en los bordes de ventanas fijas.
+    """
+
+    def __init__(self, limit: int, window_size: float) -> None:
+        if limit <= 0:
+            raise ValueError("El límite de solicitudes debe ser mayor que 0.")
+        if window_size <= 0:
+            raise ValueError("El tamaño de ventana debe ser mayor que 0.")
+
+        self.limit = int(limit)
+        self.window_size = float(window_size)
+        # Estado por cliente: client_id -> [ventana_actual, conteo_actual, conteo_anterior]
+        self._windows: Dict[str, Tuple[int, int, int]] = {}
+
+    def allow_request(self, client_id: str, timestamp: float) -> bool:
+        """
+        Evalúa si una solicitud en `timestamp` (segundos) es permitida.
+        Complejidad temporal: Theta(1) estricto (mejor, promedio y peor caso).
+        Complejidad espacial: Theta(1) por cliente, O(M) para M clientes activos.
+        """
+        if timestamp < 0:
+            raise ValueError("El timestamp no puede ser negativo.")
+
+        current_win = int(timestamp // self.window_size)
+        elapsed_in_win = timestamp - (current_win * self.window_size)
+        prev_weight = (self.window_size - elapsed_in_win) / self.window_size
+
+        state = self._windows.get(client_id)
+        if state is None:
+            last_win, curr_count, prev_count = current_win, 0, 0
+        else:
+            last_win, curr_count, prev_count = state
+            if current_win == last_win + 1:
+                prev_count = curr_count
+                curr_count = 0
+                last_win = current_win
+            elif current_win > last_win + 1:
+                prev_count = 0
+                curr_count = 0
+                last_win = current_win
+
+        estimated_count = prev_count * prev_weight + curr_count
+
+        if estimated_count < self.limit:
+            self._windows[client_id] = (last_win, curr_count + 1, prev_count)
+            return True
+
+        self._windows[client_id] = (last_win, curr_count, prev_count)
+        return False
+
