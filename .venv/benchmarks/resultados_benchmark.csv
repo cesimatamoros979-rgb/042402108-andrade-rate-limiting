@@ -1,0 +1,16 @@
+algorithm,input_size,avg_time_sec,avg_peak_memory_kb
+TokenBucket,1000,0.001259,0.07
+SlidingWindowLog,1000,0.000855,2.22
+SlidingWindowCounter,1000,0.001006,0.0
+TokenBucket,10000,0.006724,0.0
+SlidingWindowLog,10000,0.009359,1.84
+SlidingWindowCounter,10000,0.010169,0.0
+TokenBucket,50000,0.034642,0.0
+SlidingWindowLog,50000,0.02918,1.84
+SlidingWindowCounter,50000,0.066542,0.0
+TokenBucket,100000,0.094485,0.0
+SlidingWindowLog,100000,0.05515,1.84
+SlidingWindowCounter,100000,0.115169,0.0
+TokenBucket,500000,0.374529,0.0
+SlidingWindowLog,500000,0.224613,1.84
+SlidingWindowCounter,500000,0.537476,0.0
